@@ -11,9 +11,10 @@ fn greet(name: &str) -> String {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_store::Builder::default().build())
         .invoke_handler(tauri::generate_handler![
             greet,
-            openrouter::openrouter_chat,
+            openrouter::chat::openrouter_chat,
             commands::api_keys::save_api_key,
             commands::api_keys::get_api_key,
             commands::api_keys::delete_api_key,
