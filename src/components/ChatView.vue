@@ -58,7 +58,7 @@ const apiKey = ref("");
 // function sendMessage() {
 //   const content = input.value.trim();
 //   if (!content) return;
-//   if (!chat.activeConversation) {
+//   if (!chat) {
 //     chat.createConversation();
 //   }
 //   chat.addMessage("user", content);
@@ -72,12 +72,23 @@ const apiKey = ref("");
 //   }, 300);
 // }
 
+chat.addMessage("user", "Default Test message");
+chat.addMessage("assistant", `# Default Test response
+## Hello there
+\`\`\`rust
+fn main() {
+    let name = String::from("WAIfu");
+    println!("{name}");
+}
+\`\`\`
+`);
+
 async function sendMessage() {
   const content = input.value.trim();
   if (!content) return;
-  if (!chat.activeConversation) {
-    chat.createConversation();
-  }
+  // if (!chat) {
+  //   chat.createConversation();
+  // }
   if (!hasOpenRouterKey.value) {
     alert("No API keys, add in the Settings")
   }
@@ -91,9 +102,9 @@ async function sendMessage() {
     //     throw new Error("API key is required");
     //   }
     // }
-    const conversation = chat.activeConversation;
-    if (!conversation) return;
-    const messages = conversation.messages.map((message) => ({
+    // const conversation = chat;
+    // if (!conversation) return;
+    const messages = chat.map((message) => ({
       role: message.role,
       content: message.content,
     }));
@@ -122,7 +133,7 @@ function useSuggestion(prompt: string) {
 }
 
 watch(
-  () => chat.activeConversation?.messages.length,
+  () => chat?.messages.length,
   async () => {
     await nextTick();
 
@@ -139,29 +150,20 @@ watch(
     <!-- Header -->
     <header class="flex h-[60px] shrink-0 items-center justify-between border-b border-white/[0.06] px-6">
       <div class="flex items-center gap-2">
-        <div class="flex h-7 w-7 items-center justify-center rounded-lg border border-violet-500/20 bg-violet-500/10 text-violet-400">
+        <div
+          class="flex h-7 w-7 items-center justify-center rounded-lg border border-violet-500/20 bg-violet-500/10 text-violet-400">
           <Sparkles :size="15" />
         </div>
 
         <div class="relative flex items-center">
-          <select
-            v-model="chat.selectedModel"
-            class="cursor-pointer appearance-none bg-transparent py-1 pl-1 pr-6 text-sm font-medium text-zinc-200 outline-none transition hover:text-white"
-          >
-            <option
-              v-for="model in chat.models"
-              :key="model.id"
-              :value="model.id"
-              class="bg-[#15151c]"
-            >
+          <select v-model="chat.selectedModel"
+            class="cursor-pointer appearance-none bg-transparent py-1 pl-1 pr-6 text-sm font-medium text-zinc-200 outline-none transition hover:text-white">
+            <option v-for="model in chat.models" :key="model.id" :value="model.id" class="bg-[#15151c]">
               {{ model.name }}
             </option>
           </select>
 
-          <ChevronDown
-            :size="14"
-            class="pointer-events-none absolute right-1 text-zinc-500"
-          />
+          <ChevronDown :size="14" class="pointer-events-none absolute right-1 text-zinc-500" />
         </div>
       </div>
 
@@ -174,19 +176,14 @@ watch(
     </header>
 
     <!-- Messages -->
-    <div
-      ref="messagesContainer"
-      class="flex min-h-0 flex-1 flex-col overflow-y-auto"
-    >
-      <template v-if="chat.activeConversation">
+    <div ref="messagesContainer" class="flex min-h-0 flex-1 flex-col overflow-y-auto">
+      <template v-if="chat">
         <!-- Welcome -->
-        <div
-          v-if="chat.activeConversation.messages.length === 0"
-          class="flex flex-1 flex-col items-center justify-center px-6 py-12"
-        >
+        <div v-if="chat.messages.length === 0" class="flex flex-1 flex-col items-center justify-center px-6 py-12">
           <div class="relative mb-7">
             <div class="absolute inset-0 rounded-3xl bg-violet-600/20 blur-2xl"></div>
-            <div class="relative flex h-16 w-16 items-center justify-center rounded-2xl border border-violet-400/20 bg-gradient-to-br from-violet-500/15 to-indigo-500/10 text-violet-300 shadow-2xl shadow-violet-950/30">
+            <div
+              class="relative flex h-16 w-16 items-center justify-center rounded-2xl border border-violet-400/20 bg-gradient-to-br from-violet-500/15 to-indigo-500/10 text-violet-300 shadow-2xl shadow-violet-950/30">
               <Sparkles :size="28" />
             </div>
           </div>
@@ -201,12 +198,9 @@ watch(
           </p>
 
           <div class="mt-10 grid w-full max-w-[580px] grid-cols-2 gap-3 max-sm:grid-cols-1">
-            <button
-              v-for="suggestion in suggestions"
-              :key="suggestion.title"
+            <button v-for="suggestion in suggestions" :key="suggestion.title"
               class="group flex flex-col items-start gap-2 rounded-xl border border-white/[0.07] bg-white/[0.02] p-4 text-left transition duration-200 hover:-translate-y-0.5 hover:border-violet-500/30 hover:bg-violet-500/[0.05]"
-              @click="useSuggestion(suggestion.prompt)"
-            >
+              @click="useSuggestion(suggestion.prompt)">
               <strong class="text-sm font-medium text-zinc-200 transition group-hover:text-violet-200">
                 {{ suggestion.title }}
               </strong>
@@ -219,24 +213,15 @@ watch(
         </div>
 
         <!-- Conversation -->
-        <div
-          v-else
-          class="mx-auto flex w-full max-w-3xl flex-col px-6 py-8"
-        >
-          <ChatMessage
-            v-for="message in chat.activeConversation.messages"
-            :key="message.id"
-            :message="message"
-          />
+        <div v-else class="mx-auto flex w-full max-w-3xl flex-col px-6 py-8">
+          <ChatMessage v-for="message in chat.messages" :key="message.id" :message="message" />
         </div>
       </template>
 
       <!-- Empty state -->
-      <div
-        v-else
-        class="flex flex-1 flex-col items-center justify-center px-6"
-      >
-        <div class="mb-6 flex h-16 w-16 items-center justify-center rounded-2xl border border-violet-500/20 bg-violet-500/10 text-violet-300">
+      <div v-else class="flex flex-1 flex-col items-center justify-center px-6">
+        <div
+          class="mb-6 flex h-16 w-16 items-center justify-center rounded-2xl border border-violet-500/20 bg-violet-500/10 text-violet-300">
           <Sparkles :size="28" />
         </div>
 
@@ -250,8 +235,7 @@ watch(
 
         <button
           class="mt-7 flex items-center gap-2 rounded-xl bg-violet-600 px-5 py-3 text-sm font-medium text-white shadow-lg shadow-violet-950/30 transition hover:bg-violet-500"
-          @click="chat.createConversation()"
-        >
+          @click="chat.createConversation()">
           <Sparkles :size="16" />
           Start a conversation
         </button>
@@ -261,28 +245,23 @@ watch(
     <!-- Composer -->
     <div class="shrink-0 px-6 pb-5 pt-3">
       <div class="mx-auto max-w-3xl">
-        <div class="rounded-2xl border border-white/[0.09] bg-[#111118] shadow-xl shadow-black/20 transition focus-within:border-violet-500/30">
-          <textarea
-            v-model="input"
+        <div
+          class="rounded-2xl border border-white/[0.09] bg-[#111118] shadow-xl shadow-black/20 transition focus-within:border-violet-500/30">
+          <textarea v-model="input"
             class="chat-input block max-h-48 min-h-[65px] w-full resize-none bg-transparent px-5 pb-3 pt-4 text-sm leading-6 text-zinc-200 outline-none placeholder:text-zinc-600"
-            placeholder="Message Waifu..."
-            rows="1"
-            @keydown.enter.exact.prevent="sendMessage"
-          />
+            placeholder="Message Waifu..." rows="1" @keydown.enter.exact.prevent="sendMessage" />
 
           <div class="flex items-center justify-between px-3 pb-3">
             <div class="flex items-center gap-1">
               <button
                 class="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-white/[0.06] hover:text-zinc-200"
-                title="Attach file"
-              >
+                title="Attach file">
                 <Paperclip :size="17" />
               </button>
 
               <button
                 class="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-white/[0.06] hover:text-zinc-200"
-                title="Voice input"
-              >
+                title="Voice input">
                 <Mic :size="17" />
               </button>
 
@@ -291,16 +270,10 @@ watch(
               </span>
             </div>
 
-            <button
-              class="flex h-9 w-9 items-center justify-center rounded-xl transition"
-              :class="
-                input.trim()
-                  ? 'bg-violet-600 text-white shadow-lg shadow-violet-950/30 hover:bg-violet-500'
-                  : 'cursor-not-allowed bg-white/[0.05] text-zinc-600'
-              "
-              :disabled="!input.trim()"
-              @click="sendMessage"
-            >
+            <button class="flex h-9 w-9 items-center justify-center rounded-xl transition" :class="input.trim()
+              ? 'bg-violet-600 text-white shadow-lg shadow-violet-950/30 hover:bg-violet-500'
+              : 'cursor-not-allowed bg-white/[0.05] text-zinc-600'
+              " :disabled="!input.trim()" @click="sendMessage">
               <Send :size="16" />
             </button>
           </div>

@@ -19,6 +19,7 @@ pub fn run() {
             commands::api_keys::get_api_key,
             commands::api_keys::delete_api_key,
             commands::api_keys::has_api_key,
+            commands::elevenlabs::speak_message
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
