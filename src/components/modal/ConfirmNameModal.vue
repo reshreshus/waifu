@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { onMounted, ref, watch } from "vue";
 import BaseModal from "./BaseModal.vue";
 
 const props = defineProps<{
@@ -21,6 +21,16 @@ watch(
   },
 );
 
+const inputEl = ref()
+onMounted(() => {
+  console.log('focus', inputEl.value)
+  if (!inputEl.value) {
+    inputEl.value = document.querySelector('#confirm-name-input')
+  }
+  inputEl.value?.focus()
+  // inputEl.value?.select()
+})
+
 const close = () => emit("update:modelValue", false);
 
 const confirm = () => {
@@ -40,7 +50,7 @@ const confirm = () => {
         <p class="mt-1 text-sm text-zinc-500">Enter a new name.</p>
       </div>
 
-      <input v-model="name" autofocus type="text"
+      <input :ref="inputEl" v-model="name" autofocus type="text" id="confirm-name-input"
         class="w-full rounded-lg border border-zinc-200 px-3 py-2 text-sm outline-none focus:border-violet-500 focus:ring-2 focus:ring-violet-500/10 text-black"
         @keydown.enter="confirm" @keydown.esc="close" />
 

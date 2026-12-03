@@ -4,9 +4,13 @@ import { computed, ref } from "vue";
 import type {
   Workspace,
   TreeNode,
-  Message,
   AIModel,
   NodeType,
+  MessageRole,
+  MessageContent,
+  ChatMessage,
+  Conversation,
+  ToolCall,
 } from "../types/chat";
 
 const now = () => new Date().toISOString();
@@ -74,7 +78,7 @@ export const useChatStore = defineStore("chat", () => {
       ) ?? null,
   );
 
-  const activeConversation = computed(
+  const activeConversationNode = computed(
     () =>
       nodes.value.find(
         (node) =>
@@ -82,6 +86,27 @@ export const useChatStore = defineStore("chat", () => {
           node.type === "conversation",
       ) ?? null,
   );
+
+  // --------------------------------
+  // Conversations
+  // --------------------------------
+
+  const conversations = ref<Record<string, Conversation>>({});
+
+  const activeConversation = computed(
+    () =>
+      activeConversationId.value
+        ? conversations.value[activeConversationId.value] ?? null
+        : null,
+  );
+
+  const messages = computed(
+    () => activeConversation.value?.messages ?? [],
+  );
+
+  // --------------------------------
+  // Tree getters
+  // --------------------------------
 
   const rootNodes = computed(() =>
     nodes.value
@@ -97,23 +122,6 @@ export const useChatStore = defineStore("chat", () => {
     nodes.value
       .filter((node) => node.parentId === parentId)
       .sort((a, b) => a.position - b.position);
-
-  // --------------------------------
-  // Messages
-  // --------------------------------
-
-  const messagesByConversation = ref<
-    Record<string, Message[]>
-  >({});
-
-  const messages = computed(
-    () =>
-      activeConversationId.value
-        ? messagesByConversation.value[
-        activeConversationId.value
-        ] ?? []
-        : [],
-  );
 
   // --------------------------------
   // Models
@@ -137,7 +145,7 @@ export const useChatStore = defineStore("chat", () => {
     },
   ]);
 
-  const selectedModel = ref(models.value[0].id);
+  const selectedModel = ref<string>(models.value[0].id);
 
   // --------------------------------
   // Workspace actions
@@ -156,13 +164,18 @@ export const useChatStore = defineStore("chat", () => {
     };
 
     workspaces.value.push(workspace);
+
     activeWorkspaceId.value = workspace.id;
+    selectedNodeId.value = null;
+    activeConversationId.value = null;
 
     return workspace;
   };
 
   const selectWorkspace = (id: string) => {
-    if (!workspaces.value.some((w) => w.id === id)) return;
+    if (!workspaces.value.some((workspace) => workspace.id === id)) {
+      return;
+    }
 
     activeWorkspaceId.value = id;
     selectedNodeId.value = null;
@@ -172,20 +185,24 @@ export const useChatStore = defineStore("chat", () => {
   const deleteWorkspace = (id: string) => {
     if (workspaces.value.length <= 1) return;
 
-    workspaces.value = workspaces.value.filter(
-      (workspace) => workspace.id !== id,
-    );
+    if (!workspaces.value.some((workspace) => workspace.id === id)) {
+      return;
+    }
 
     const deletedNodeIds = nodes.value
       .filter((node) => node.workspaceId === id)
       .map((node) => node.id);
+
+    workspaces.value = workspaces.value.filter(
+      (workspace) => workspace.id !== id,
+    );
 
     nodes.value = nodes.value.filter(
       (node) => node.workspaceId !== id,
     );
 
     deletedNodeIds.forEach((nodeId) => {
-      delete messagesByConversation.value[nodeId];
+      delete conversations.value[nodeId];
     });
 
     if (activeWorkspaceId.value === id) {
@@ -206,8 +223,10 @@ export const useChatStore = defineStore("chat", () => {
       ? nodes.value.find((node) => node.id === parentId)
       : null;
 
-    if (parentId && (!parent ||
-      parent.workspaceId !== activeWorkspaceId.value)) {
+    if (
+      parentId &&
+      (!parent || parent.workspaceId !== activeWorkspaceId.value)
+    ) {
       return null;
     }
 
@@ -232,8 +251,16 @@ export const useChatStore = defineStore("chat", () => {
 
     nodes.value.push(node);
 
+    // Every conversation node gets its own conversation data.
     if (type === "conversation") {
-      messagesByConversation.value[node.id] = [];
+      conversations.value[node.id] = {
+        id: node.id,
+        title,
+        model: selectedModel.value,
+        messages: [],
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      };
     }
 
     return node;
@@ -258,7 +285,9 @@ export const useChatStore = defineStore("chat", () => {
       parentId,
     );
 
-    if (node) selectNode(node.id);
+    if (node) {
+      selectNode(node.id);
+    }
 
     return node;
   };
@@ -272,8 +301,17 @@ export const useChatStore = defineStore("chat", () => {
 
     selectedNodeId.value = id;
 
-    activeConversationId.value =
-      node.type === "conversation" ? id : null;
+    if (node.type === "conversation") {
+      activeConversationId.value = id;
+
+      const conversation = conversations.value[id];
+
+      if (conversation) {
+        selectedModel.value = conversation.model;
+      }
+    } else {
+      activeConversationId.value = null;
+    }
   };
 
   const renameNode = (id: string, title: string) => {
@@ -281,10 +319,22 @@ export const useChatStore = defineStore("chat", () => {
       (item) => item.id === id,
     );
 
-    if (!node || !title.trim()) return;
+    const trimmedTitle = title.trim();
 
-    node.title = title.trim();
+    if (!node || !trimmedTitle) return;
+
+    node.title = trimmedTitle;
     node.updatedAt = now();
+
+    // Keep the conversation title in sync with its tree node.
+    if (node.type === "conversation") {
+      const conversation = conversations.value[id];
+
+      if (conversation) {
+        conversation.title = trimmedTitle;
+        conversation.updatedAt = now();
+      }
+    }
   };
 
   const moveNode = (
@@ -305,13 +355,14 @@ export const useChatStore = defineStore("chat", () => {
     if (
       newParentId &&
       (!parent || parent.workspaceId !== node.workspaceId)
-    ) return false;
+    ) {
+      return false;
+    }
 
     if (newParentId === nodeId) return false;
 
     // Prevent moving a node into its own descendants.
-    // TODO undefined
-    let ancestor: TreeNode | null | undefined = parent;
+    let ancestor: TreeNode | null = parent ?? null;
 
     while (ancestor) {
       if (ancestor.id === nodeId) return false;
@@ -323,10 +374,27 @@ export const useChatStore = defineStore("chat", () => {
         : null;
     }
 
+    const oldParentId = node.parentId;
+
+    // Remove the node from its old sibling list and reindex it.
+    const oldSiblings = nodes.value
+      .filter(
+        (item) =>
+          item.workspaceId === node.workspaceId &&
+          item.parentId === oldParentId &&
+          item.id !== nodeId,
+      )
+      .sort((a, b) => a.position - b.position);
+
+    oldSiblings.forEach((item, index) => {
+      item.position = index;
+    });
+
     node.parentId = newParentId;
     node.updatedAt = now();
 
-    const siblings = nodes.value
+    // Insert into the new sibling list.
+    const newSiblings = nodes.value
       .filter(
         (item) =>
           item.workspaceId === node.workspaceId &&
@@ -337,12 +405,12 @@ export const useChatStore = defineStore("chat", () => {
 
     const position = Math.max(
       0,
-      Math.min(newPosition ?? siblings.length, siblings.length),
+      Math.min(newPosition ?? newSiblings.length, newSiblings.length),
     );
 
-    siblings.splice(position, 0, node);
+    newSiblings.splice(position, 0, node);
 
-    siblings.forEach((item, index) => {
+    newSiblings.forEach((item, index) => {
       item.position = index;
     });
 
@@ -380,8 +448,9 @@ export const useChatStore = defineStore("chat", () => {
       (item) => !idsToDelete.has(item.id),
     );
 
+    // Remove conversation data belonging to deleted nodes.
     idsToDelete.forEach((nodeId) => {
-      delete messagesByConversation.value[nodeId];
+      delete conversations.value[nodeId];
     });
 
     if (
@@ -404,39 +473,85 @@ export const useChatStore = defineStore("chat", () => {
   // --------------------------------
 
   const addMessage = (
-    role: Message["role"],
-    content: string,
+    role: MessageRole,
+    content: MessageContent,
+    extra: Partial<
+      Pick<
+        ChatMessage,
+        "tool_calls" | "tool_call_id" | "name" | "model"
+      >
+    > = {},
   ) => {
+    const conversation = activeConversation.value;
+
+    if (!conversation) return null;
+
+    const timestamp = now();
+
+    const message: ChatMessage = {
+      id: createId(),
+      role,
+      content,
+      createdAt: timestamp,
+      ...extra,
+    };
+
+    conversation.messages.push(message);
+    conversation.updatedAt = timestamp;
+
+    // Automatically generate a title from the first user message.
+    if (
+      conversation.messages.length === 1 &&
+      role === "user"
+    ) {
+      const textContent =
+        typeof content === "string"
+          ? content
+          : Array.isArray(content)
+            ? content
+              .filter((part) => part.type === "text")
+              .map((part) => part.text)
+              .join(" ")
+            : "";
+
+      if (textContent.trim()) {
+        const title = textContent.trim().slice(0, 48) +
+          (textContent.trim().length > 48 ? "…" : "");
+
+        conversation.title = title;
+
+        const node = nodes.value.find(
+          (item) => item.id === conversation.id,
+        );
+
+        if (node) {
+          node.title = title;
+          node.updatedAt = timestamp;
+        }
+      }
+    }
+
+    return message;
+  };
+
+  const setConversationModel = (model: string) => {
     const conversation = activeConversation.value;
 
     if (!conversation) return;
 
-    const message: Message = {
-      id: createId(),
-      conversationId: conversation.id,
-      role,
-      content,
-      model: role === "assistant"
-        ? selectedModel.value
-        : undefined,
-      createdAt: now(),
-    };
-
-    const conversationMessages =
-      messagesByConversation.value[conversation.id] ??= [];
-
-    conversationMessages.push(message);
-
+    conversation.model = model;
     conversation.updatedAt = now();
 
-    if (
-      conversationMessages.length === 1 &&
-      role === "user"
-    ) {
-      conversation.title =
-        content.slice(0, 48) +
-        (content.length > 48 ? "…" : "");
-    }
+    selectedModel.value = model;
+  };
+
+  const clearConversation = (conversationId: string) => {
+    const conversation = conversations.value[conversationId];
+
+    if (!conversation) return;
+
+    conversation.messages = [];
+    conversation.updatedAt = now();
   };
 
   // --------------------------------
@@ -444,6 +559,7 @@ export const useChatStore = defineStore("chat", () => {
   // --------------------------------
 
   return {
+    // Workspaces
     workspaces,
     activeWorkspaceId,
     activeWorkspace,
@@ -451,14 +567,12 @@ export const useChatStore = defineStore("chat", () => {
     selectWorkspace,
     deleteWorkspace,
 
+    // Tree
     nodes,
     rootNodes,
     selectedNodeId,
     selectedNode,
-    activeConversationId,
-    activeConversation,
     getChildren,
-
     createNode,
     createFolder,
     createNote,
@@ -468,10 +582,17 @@ export const useChatStore = defineStore("chat", () => {
     moveNode,
     deleteNode,
 
+    // Conversations
+    conversations,
+    activeConversationId,
+    activeConversation,
+    activeConversationNode,
     messages,
-    messagesByConversation,
     addMessage,
+    setConversationModel,
+    clearConversation,
 
+    // Models
     models,
     selectedModel,
   };

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, nextTick, watch, onMounted } from "vue";
+import { ref, computed, nextTick, watch, onMounted } from "vue";
 import {
   Send,
   Sparkles,
@@ -8,27 +8,70 @@ import {
   Mic,
 } from "@lucide/vue";
 
+import { invoke } from "@tauri-apps/api/core";
+
 import { useChatStore } from "../stores/chat";
+import { toOpenRouterMessages } from "../types/chat";
+
 import ChatMessage from "./ChatMessage.vue";
-import { invoke } from '@tauri-apps/api/core'
 
 const chat = useChatStore();
+
+// --------------------------------
+// State
+// --------------------------------
 
 const input = ref("");
 const messagesContainer = ref<HTMLElement | null>(null);
 
-const hasOpenRouterKey = ref(false)
-const keyError = ref("")
+const isSending = ref(false);
+const hasOpenRouterKey = ref(false);
+const keyError = ref("");
+const requestError = ref("");
+
+// --------------------------------
+// Model selection
+// --------------------------------
+
+// The selected model belongs to the active conversation.
+// When no conversation is active, use the global default.
+const currentModel = computed({
+  get: () =>
+    chat.activeConversation?.model ?? chat.selectedModel,
+
+  set: (model: string) => {
+    if (chat.activeConversation) {
+      chat.setConversationModel(model);
+    } else {
+      chat.selectedModel = model;
+    }
+  },
+});
+
+// --------------------------------
+// API key
+// --------------------------------
+
 onMounted(async () => {
   try {
-    hasOpenRouterKey.value = await invoke<boolean>('has_api_key', {
-      provider: 'openrouter'
-    })
-  } catch (error) {
-    keyError.value = String(error)
-  }
-})
+    hasOpenRouterKey.value = await invoke<boolean>(
+      "has_api_key",
+      {
+        provider: "openrouter",
+      },
+    );
 
+    if (!hasOpenRouterKey.value) {
+      keyError.value = "Add your OpenRouter API key in Settings to start chatting.";
+    }
+  } catch (error) {
+    keyError.value = `Could not check API key: ${String(error)}`;
+  }
+});
+
+// --------------------------------
+// Suggestions
+// --------------------------------
 
 const suggestions = [
   {
@@ -53,100 +96,129 @@ const suggestions = [
   },
 ];
 
-const apiKey = ref("");
+// --------------------------------
+// Conversation helpers
+// --------------------------------
 
-// function sendMessage() {
-//   const content = input.value.trim();
-//   if (!content) return;
-//   if (!chat) {
-//     chat.createConversation();
-//   }
-//   chat.addMessage("user", content);
-//   input.value = "";
-//   // Temporary placeholder until OpenRouter integration.
-//   setTimeout(() => {
-//     chat.addMessage(
-//       "assistant",
-//       "Сообщение сохранено. Ждём пока ты уже интегрируешь OpenRouter апишку",
-//     );
-//   }, 300);
-// }
+function ensureConversation() {
+  if (chat.activeConversation) {
+    return chat.activeConversation;
+  }
 
-chat.addMessage("user", "Default Test message");
-chat.addMessage("assistant", `# Default Test response
-## Hello there
-\`\`\`rust
-fn main() {
-    let name = String::from("WAIfu");
-    println!("{name}");
+  // If a folder is selected, create the conversation inside it.
+  const parentId =
+    chat.selectedNode?.type === "folder"
+      ? chat.selectedNode.id
+      : null;
+
+  const node = chat.createConversation(parentId);
+
+  if (!node) {
+    throw new Error("Could not create conversation");
+  }
+
+  return chat.activeConversation;
 }
-\`\`\`
-`);
+
+// --------------------------------
+// Send message
+// --------------------------------
 
 async function sendMessage() {
   const content = input.value.trim();
-  if (!content) return;
-  // if (!chat) {
-  //   chat.createConversation();
-  // }
+
+  if (!content || isSending.value) return;
+
+  // Check API key before adding the user message.
   if (!hasOpenRouterKey.value) {
-    alert("No API keys, add in the Settings")
+    keyError.value =
+      "No OpenRouter API key found. Add one in Settings first.";
+    return;
   }
-  chat.addMessage("user", content);
-  input.value = "";
+
+  keyError.value = "";
+  requestError.value = "";
+
   try {
-    // Temporary API key input for the first prototype.
-    // if (!apiKey.value) {
-    //   apiKey.value = prompt("Enter your OpenRouter API key") ?? "";
-    //   if (!apiKey.value) {
-    //     throw new Error("API key is required");
-    //   }
-    // }
-    // const conversation = chat;
-    // if (!conversation) return;
-    const messages = chat.map((message) => ({
-      role: message.role,
-      content: message.content,
-    }));
-    const response = await invoke<string>("openrouter_chat", {
-      apiKey: apiKey.value,
-      model: chat.selectedModel,
-      messages,
-    });
-    chat.addMessage("assistant", response);
-  } catch (error) {
-    chat.addMessage(
-      "assistant",
-      `Error: ${String(error)}`,
+    const conversation = ensureConversation();
+
+    if (!conversation) {
+      throw new Error("No active conversation");
+    }
+
+    // Add the user's message to the local conversation.
+    chat.addMessage("user", content);
+
+    input.value = "";
+
+    isSending.value = true;
+
+    // Prepare OpenAI-compatible messages.
+    // Local metadata such as id and createdAt is excluded.
+    const messages = toOpenRouterMessages(
+      conversation.messages,
     );
+
+    const response = await invoke<string>(
+      "openrouter_chat",
+      {
+        model: conversation.model,
+        messages,
+      },
+    );
+
+    // Store the assistant response.
+    chat.addMessage("assistant", response, {
+      model: conversation.model,
+    });
+  } catch (error) {
+    requestError.value = String(error);
+  } finally {
+    isSending.value = false;
   }
 }
+
+// --------------------------------
+// Suggestions
+// --------------------------------
 
 function useSuggestion(prompt: string) {
   input.value = prompt;
 
   nextTick(() => {
-    document.querySelector<HTMLTextAreaElement>(
-      ".chat-input",
-    )?.focus();
+    document
+      .querySelector<HTMLTextAreaElement>(".chat-input")
+      ?.focus();
   });
 }
 
-watch(
-  () => chat?.messages.length,
-  async () => {
-    await nextTick();
+// --------------------------------
+// Scroll
+// --------------------------------
 
-    if (messagesContainer.value) {
-      messagesContainer.value.scrollTop =
-        messagesContainer.value.scrollHeight;
-    }
-  },
+async function scrollToBottom() {
+  await nextTick();
+
+  if (messagesContainer.value) {
+    messagesContainer.value.scrollTop =
+      messagesContainer.value.scrollHeight;
+  }
+}
+
+watch(
+  () => chat.messages.length,
+  scrollToBottom,
+);
+
+watch(
+  isSending,
+  scrollToBottom,
 );
 </script>
 
 <template>
   <main class="relative flex min-w-0 flex-1 flex-col bg-[#09090d]">
+
     <!-- Header -->
     <header class="flex h-[60px] shrink-0 items-center justify-between border-b border-white/[0.06] px-6">
       <div class="flex items-center gap-2">
@@ -156,7 +228,7 @@ watch(
         </div>
 
         <div class="relative flex items-center">
-          <select v-model="chat.selectedModel"
+          <select v-model="currentModel"
             class="cursor-pointer appearance-none bg-transparent py-1 pl-1 pr-6 text-sm font-medium text-zinc-200 outline-none transition hover:text-white">
             <option v-for="model in chat.models" :key="model.id" :value="model.id" class="bg-[#15151c]">
               {{ model.name }}
@@ -169,6 +241,7 @@ watch(
 
       <div class="flex items-center gap-2 rounded-full border border-emerald-500/10 bg-emerald-500/[0.05] px-3 py-1.5">
         <span class="h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)]"></span>
+
         <span class="text-[11px] font-medium text-emerald-400/80">
           Local workspace
         </span>
@@ -177,11 +250,38 @@ watch(
 
     <!-- Messages -->
     <div ref="messagesContainer" class="flex min-h-0 flex-1 flex-col overflow-y-auto">
-      <template v-if="chat">
+
+      <!-- No active conversation -->
+      <div v-if="!chat.activeConversation" class="flex flex-1 flex-col items-center justify-center px-6">
+        <div
+          class="mb-6 flex h-16 w-16 items-center justify-center rounded-2xl border border-violet-500/20 bg-violet-500/10 text-violet-300">
+          <Sparkles :size="28" />
+        </div>
+
+        <h1 class="text-2xl font-semibold tracking-tight text-white">
+          Your ideas, your workspace.
+        </h1>
+
+        <p class="mt-3 text-center text-sm text-zinc-500">
+          Start a conversation to begin.
+        </p>
+
+        <button
+          class="mt-7 flex items-center gap-2 rounded-xl bg-violet-600 px-5 py-3 text-sm font-medium text-white shadow-lg shadow-violet-950/30 transition hover:bg-violet-500"
+          @click="chat.createConversation()">
+          <Sparkles :size="16" />
+          Start a conversation
+        </button>
+      </div>
+
+      <!-- Active conversation -->
+      <template v-else>
+
         <!-- Welcome -->
         <div v-if="chat.messages.length === 0" class="flex flex-1 flex-col items-center justify-center px-6 py-12">
           <div class="relative mb-7">
             <div class="absolute inset-0 rounded-3xl bg-violet-600/20 blur-2xl"></div>
+
             <div
               class="relative flex h-16 w-16 items-center justify-center rounded-2xl border border-violet-400/20 bg-gradient-to-br from-violet-500/15 to-indigo-500/10 text-violet-300 shadow-2xl shadow-violet-950/30">
               <Sparkles :size="28" />
@@ -212,33 +312,28 @@ watch(
           </div>
         </div>
 
-        <!-- Conversation -->
+        <!-- Conversation messages -->
         <div v-else class="mx-auto flex w-full max-w-3xl flex-col px-6 py-8">
           <ChatMessage v-for="message in chat.messages" :key="message.id" :message="message" />
+
+          <!-- Loading indicator -->
+          <div v-if="isSending" class="flex items-center gap-3 py-5 text-sm text-zinc-500">
+            <div class="flex gap-1">
+              <span class="h-1.5 w-1.5 animate-bounce rounded-full bg-violet-400"></span>
+              <span class="h-1.5 w-1.5 animate-bounce rounded-full bg-violet-400 [animation-delay:150ms]"></span>
+              <span class="h-1.5 w-1.5 animate-bounce rounded-full bg-violet-400 [animation-delay:300ms]"></span>
+            </div>
+
+            <span>Thinking...</span>
+          </div>
         </div>
       </template>
+    </div>
 
-      <!-- Empty state -->
-      <div v-else class="flex flex-1 flex-col items-center justify-center px-6">
-        <div
-          class="mb-6 flex h-16 w-16 items-center justify-center rounded-2xl border border-violet-500/20 bg-violet-500/10 text-violet-300">
-          <Sparkles :size="28" />
-        </div>
-
-        <h1 class="text-2xl font-semibold tracking-tight text-white">
-          Your ideas, your workspace.
-        </h1>
-
-        <p class="mt-3 text-sm text-zinc-500">
-          Start a conversation to begin.
-        </p>
-
-        <button
-          class="mt-7 flex items-center gap-2 rounded-xl bg-violet-600 px-5 py-3 text-sm font-medium text-white shadow-lg shadow-violet-950/30 transition hover:bg-violet-500"
-          @click="chat.createConversation()">
-          <Sparkles :size="16" />
-          Start a conversation
-        </button>
+    <!-- Errors -->
+    <div v-if="keyError || requestError" class="mx-auto w-full max-w-3xl px-6 pb-2">
+      <div class="rounded-lg border border-red-500/20 bg-red-500/[0.06] px-4 py-3 text-xs leading-5 text-red-300">
+        {{ keyError || requestError }}
       </div>
     </div>
 
@@ -249,19 +344,19 @@ watch(
           class="rounded-2xl border border-white/[0.09] bg-[#111118] shadow-xl shadow-black/20 transition focus-within:border-violet-500/30">
           <textarea v-model="input"
             class="chat-input block max-h-48 min-h-[65px] w-full resize-none bg-transparent px-5 pb-3 pt-4 text-sm leading-6 text-zinc-200 outline-none placeholder:text-zinc-600"
-            placeholder="Message Waifu..." rows="1" @keydown.enter.exact.prevent="sendMessage" />
+            placeholder="Message WAIfu..." rows="1" :disabled="isSending" @keydown.enter.exact.prevent="sendMessage" />
 
           <div class="flex items-center justify-between px-3 pb-3">
             <div class="flex items-center gap-1">
               <button
                 class="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-white/[0.06] hover:text-zinc-200"
-                title="Attach file">
+                title="Attach file" type="button">
                 <Paperclip :size="17" />
               </button>
 
               <button
                 class="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-white/[0.06] hover:text-zinc-200"
-                title="Voice input">
+                title="Voice input" type="button">
                 <Mic :size="17" />
               </button>
 
@@ -270,10 +365,10 @@ watch(
               </span>
             </div>
 
-            <button class="flex h-9 w-9 items-center justify-center rounded-xl transition" :class="input.trim()
-              ? 'bg-violet-600 text-white shadow-lg shadow-violet-950/30 hover:bg-violet-500'
-              : 'cursor-not-allowed bg-white/[0.05] text-zinc-600'
-              " :disabled="!input.trim()" @click="sendMessage">
+            <button class="flex h-9 w-9 items-center justify-center rounded-xl transition" :class="input.trim() && !isSending
+                ? 'bg-violet-600 text-white shadow-lg shadow-violet-950/30 hover:bg-violet-500'
+                : 'cursor-not-allowed bg-white/[0.05] text-zinc-600'
+              " :disabled="!input.trim() || isSending" type="button" @click="sendMessage">
               <Send :size="16" />
             </button>
           </div>

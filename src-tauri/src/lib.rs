@@ -1,6 +1,7 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 mod commands;
 mod openrouter;
+mod storage;
 
 #[tauri::command]
 fn greet(name: &str) -> String {
@@ -14,6 +15,7 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::default().build())
         .invoke_handler(tauri::generate_handler![
             greet,
+            storage::initialize_storage,
             openrouter::chat::openrouter_chat,
             commands::api_keys::save_api_key,
             commands::api_keys::get_api_key,
